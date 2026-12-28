@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "prolifot"
+version = "0.1.0"
+description = "Forecasting proliferating cell populations with optimal transport: Wasserstein-Fisher-Rao geometry, Schrodinger bridges and the ProlifOT prediction engine."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jimena Segura" }]
+requires-python = ">=3.10"
+dependencies = ["atheneiot>=0.1.0", "numpy>=1.22", "scipy>=1.8"]
+keywords = ["optimal transport", "wasserstein-fisher-rao", "schrodinger bridge", "cell proliferation", "cellular agriculture", "bioprocess"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Mathematics",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.optional-dependencies]
+examples = ["matplotlib>=3.5"]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://athenei.framer.website/research/prolifot"
+Source = "https://github.com/Athenei-Biosciences/ProlifOT"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/prolifot"]
