@@ -76,3 +76,7 @@ Segura, J. ProlifOT. ATHENEI, 2026. https://athenei.framer.website/research/prol
 ## License
 
 MIT © Jimena Segura, ATHENEI
+
+## Platform demo
+
+[`demo/platform`](demo/platform) shows ProlifOT and atheneiot inside the ATHENEI platform: day-12 forecasts, stall and harvest-risk alerts, and cell-state trajectories for simulated bioreactor runs.
