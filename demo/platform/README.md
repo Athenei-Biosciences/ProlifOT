@@ -4,6 +4,8 @@ A demo of the ATHENEI platform: every bioreactor run gets a day-12 forecast from
 
 ![Platform demo](screenshot.png)
 
+Demo video (47 s): [`athenei-demo.mp4`](athenei-demo.mp4)
+
 All numbers on the page are computed with the open libraries, on simulated runs:
 
 - `prolifot.ProlifOT` fits unbalanced OT couplings between the day 0–6 snapshots and simulates a transport-and-growth ensemble to day 12.
@@ -21,3 +23,11 @@ python -c "open('index.html','w').write(open('template.html').read().replace('__
 ```
 
 Open `index.html` in a browser. It is a single self-contained file.
+
+## Video
+
+`record_video.py` films a walkthrough of `index.html` with Playwright (captions are drawn in the page). Convert the recording with:
+
+```bash
+ffmpeg -ss 0.8 -i raw/*.webm -vf fps=30,format=yuv420p -c:v libx264 -crf 18 -preset veryfast -movflags +faststart -an athenei-demo.mp4
+```
