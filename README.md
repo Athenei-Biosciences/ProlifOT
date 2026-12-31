@@ -67,10 +67,14 @@ python examples/forecast_run.py
 
 The example uses simulated data.
 
+## Preprint
+
+[`paper/prolifot.pdf`](paper/prolifot.pdf): the model, three propositions (growth is not identifiable from snapshots alone; the forecast carries the last observed rate; WFR closed forms) and a backtest on 100 simulated runs, including where ProlifOT fails and two remedies.
+
 ## Citation
 
 ```
-Segura, J. ProlifOT. ATHENEI, 2026. https://athenei.framer.website/research/prolifot
+Segura, J. ProlifOT: Forecasting proliferating cell populations with unbalanced optimal transport. Preprint, ATHENEI, 2026.
 ```
 
 ## License

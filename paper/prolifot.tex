@@ -1,0 +1,229 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=RubineRed,citecolor=RubineRed,urlcolor=RubineRed]{hyperref}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\WFR}{\mathrm{WFR}}
+\newcommand{\KL}{\mathrm{KL}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\title{\textbf{ProlifOT: Forecasting Proliferating Cell Populations\\ with Unbalanced Optimal Transport}}
+\author{Jimena Segura\\[2pt]\small ATHENEI}
+\date{December 31, 2026\\[4pt]\small Preprint. Code: \url{https://github.com/Athenei-Biosciences/ProlifOT} \;·\; \texttt{pip install prolifot}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Cultivated meat and other cell-based products are made by growing cells in bioreactors, and a run is judged by one number at the end: how many cells there are at harvest. Process teams sample the culture every day or two, measuring density and, increasingly, the state of individual cells, yet they forecast the harvest with growth curves that ignore the state measurements. ProlifOT treats a culture as an unnormalised measure on cell-state space and forecasts it with a Markov transport-and-growth process fitted by unbalanced entropic optimal transport between consecutive snapshots, whose continuum limit is Wasserstein--Fisher--Rao transport. The model returns an ensemble of future populations, hence prediction intervals, the time at which growth stalls, the risk of missing a harvest target, and the future distribution of cell states. We prove three facts that shape its use: growth and transport cannot be separated from snapshots and densities alone, so a growth prior is required; the forecast reproduces the most recent observed growth rate by construction, which makes it biased when rates drift; and the Wasserstein--Fisher--Rao distance has the closed forms used to test the implementation. On a benchmark of 100 simulated runs in four regimes, ProlifOT alone matches scalar baselines when rates are stable and fails, as the theory predicts, when switching accelerates or nutrients run out. Adding a metabolic constraint halves its error (mean absolute log error $0.52\to0.24$) and split-conformal calibration raises interval coverage from $17\%$ to $71\%$ at a nominal $80\%$. A two-compartment model, which matches the simulator's structure, remains more accurate on this benchmark; we discuss why that comparison favours it and what real data must show.
+\end{abstract}
+
+\section{Introduction}
+
+A bioreactor run for cultivated meat lasts days to weeks and costs thousands of pounds in growth medium alone. Its outcome depends on how many cells are still dividing near the end, which depends in turn on how many have drifted into a differentiated, non-dividing state, and on whether the medium runs out first. Process teams would like to know on day six whether the run will reach its harvest target on day twelve, and when growth will stall, so that they can intervene: feed, split, or stop.
+
+The standard tools forecast the density curve alone, with exponential or logistic fits. They do not use what is now routinely measured: the state of individual cells from flow cytometry, imaging or sequencing. A logistic curve cannot know that a third of the culture has already switched to a non-dividing programme, while the snapshots show it plainly.
+
+Optimal transport is the natural language for this problem. A culture at time $t$ is a measure $\rho_t$ on state space whose total mass is the population size; between samples, cells move in state space, divide and die. Optimal transport has been used to reconstruct developmental trajectories from single-cell snapshots~\cite{schiebinger2019optimal}, to learn population dynamics~\cite{bunne2022proximal,tong2020trajectorynet}, and, in its unbalanced form, to account for proliferation~\cite{chizat2018unbalanced,liero2018optimal}. ProlifOT turns these ideas into a forecaster for bioprocesses: from a handful of snapshots and densities, it predicts the population forward in time with calibrated uncertainty.
+
+\paragraph{Contributions.}
+\begin{itemize}
+\item A forecasting model (Section~\ref{sec:model}): unbalanced entropic couplings between consecutive snapshots give empirical transition laws and per-cell growth rates, which drive a Markov transport-and-growth simulation whose continuum limit is Wasserstein--Fisher--Rao (WFR) transport. An ensemble of simulations gives intervals, stall times, harvest risk and future cell-state distributions.
+\item Three propositions (Section~\ref{sec:theory}): non-identifiability of growth from snapshots and densities, which justifies the growth prior; exact reproduction of the last observed growth rate, which explains the model's failure under drifting rates; and closed forms of the WFR distance used to test the code.
+\item An open-source library, \texttt{prolifot}, on top of the optimal transport core \texttt{atheneiot}.
+\item An honest backtest (Section~\ref{sec:exp}) on 100 simulated runs from the ProlifOT-Gym benchmark, covering point forecasts, intervals, stall times, harvest risk and cell-state forecasts, with two remedies for the failure modes the theory identifies.
+\end{itemize}
+
+\section{Model}\label{sec:model}
+
+\paragraph{Data.} A run is observed at times $t_0<\dots<t_K$. At each time we have a snapshot $X_k=\{x_{k,i}\}_{i=1}^{n_k}\subset\R^d$ of cell states and a population size $N_k$, typically viable cell density. We represent the culture as the measure $\rho_k=\sum_ia_{k,i}\delta_{x_{k,i}}$ with $a_{k,i}=N_k/n_k$.
+
+\paragraph{Continuum model.} Between observations the culture follows a transport-and-growth process whose continuum limit is the drift--diffusion--reaction equation
+\begin{equation}\label{eq:pde}
+\partial_t\rho=-\nabla\!\cdot(\rho v)+\tfrac{\sigma^2}{2}\Delta\rho+g\rho,
+\end{equation}
+with velocity field $v$, diffusion $\sigma$ and net growth rate $g$. Without diffusion,~\eqref{eq:pde} is the continuity equation with source of WFR geometry~\cite{chizat2018interpolating,liero2018optimal}, in which a curve of measures has kinetic energy $\int(|v|^2+\delta^2g^2/4)\,d\rho_t$ for a length scale $\delta$. ProlifOT works with a Markov version of~\eqref{eq:pde}, a transition kernel plus a growth factor, because a kernel can represent what a drift cannot: a subpopulation switching abruptly from one state to another, which is how cultures stall.
+
+\paragraph{Fitting.} For each interval $[t_k,t_{k+1}]$ of length $h_k$ we solve an unbalanced entropic transport problem~\cite{chizat2018scaling} between $\rho_k$, reweighted by a growth prior $g_0$, and $\rho_{k+1}$:
+\begin{equation}\label{eq:uot}
+\pi_k=\argmin_{\pi\ge0}\;\langle\pi,C\rangle+\varepsilon\,\KL(\pi\,|\,a\otimes b)+\rho\,\KL(\pi\mathbf 1\,|\,a^{\mathrm{ref}})+\rho'\,\KL(\pi^\top\mathbf 1\,|\,b),
+\end{equation}
+with $C_{ij}=\|x_{k,i}-x_{k+1,j}\|^2$ (rescaled by its median), $a^{\mathrm{ref}}_i=a_ie^{g_0(x_{k,i})h_k}$ and $\rho'\gg\rho$, so that the next snapshot is matched closely and growth is read off the source side. Row $i$ of $\pi_k$, normalised, is the empirical transition law of cell $x_{k,i}$, and its mass defines the per-cell log-growth rate
+\[
+g_{k,i}=\frac1{h_k}\log\frac{(\pi_k\mathbf 1)_i}{a_i}.
+\]
+The relaxation $\rho$ sets how far the fitted growth may depart from the prior. Section~\ref{sec:theory} shows that some prior is unavoidable.
+
+\paragraph{Forecasting.} Forecasts start from the last snapshot. A particle at state $x$ chooses an observed source cell $(k,i)$ with probability proportional to $K(x,x_{k,i})\,r^{K-1-k}$, a Gaussian kernel with bandwidth $b$ times a recency factor $r\in(0,1]$; draws a descendant $j$ from row $i$ of $\pi_k$; moves by $(x_{k+1,j}-x_{k,i})\,h/h_k$; and is reweighted by $e^{(g_{k,i}+c)h}$, where $h$ is the last interval length and $c$ is a single constant chosen so that one step from the last snapshot reproduces the last observed growth rate (Proposition~\ref{prop:calib}). Repeating this for $E$ independent ensembles of $P$ particles gives $E$ simulated futures. Their population sizes give quantiles and the probability of missing a target; the median path gives the stall time, the first time its growth rate falls below half of today's; and the particles give the future cell-state distribution. Algorithm~\ref{alg:forecast} summarises one ensemble member.
+
+\begin{algorithm}[t]
+\caption{One ProlifOT forecast trajectory}\label{alg:forecast}
+\begin{algorithmic}[1]
+\Require couplings $\pi_k$, growth rates $g_{k,i}$, shift $c$, last snapshot $(X_K,a_K)$, horizon $T$
+\State draw $P$ particles $x^{(p)}$ from $X_K$; set weights $w^{(p)}=N_K/P$
+\For{$m=1,\dots,\lceil (T-t_K)/h\rceil$}
+\For{each particle $p$}
+\State choose source $(k,i)$ with probability $\propto K(x^{(p)},x_{k,i})\,r^{K-1-k}$
+\State draw $j\sim\pi_k(i,\cdot)/(\pi_k\mathbf 1)_i$; \; $x^{(p)}\gets x^{(p)}+(x_{k+1,j}-x_{k,i})\,h/h_k$
+\State $w^{(p)}\gets w^{(p)}\,e^{(g_{k,i}+c)h}$
+\EndFor
+\State record $N(t_K+mh)=\sum_pw^{(p)}$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\section{What snapshots can and cannot tell}\label{sec:theory}
+
+\begin{proposition}[Growth is not identifiable from snapshots and densities]\label{prop:ident}
+Let $p_0,p_1$ be probability distributions of cell states at two times, $N_0,N_1>0$ the population sizes, and $h>0$. For every measurable $g$ with $\int e^{g(x)h}\,dp_0(x)=N_1/N_0$, there is a Markov transport-and-growth step, a transition kernel $Q$ and growth factor $e^{gh}$, that maps $N_0p_0$ to $N_1p_1$ exactly.
+\end{proposition}
+\begin{proof}
+Take $Q(x,\cdot)=p_1$ for every $x$. The image of $N_0p_0$ is $N_0\int e^{g(x)h}Q(x,\cdot)\,dp_0(x)=N_0\big(\int e^{gh}dp_0\big)p_1=N_1p_1$.
+\end{proof}
+
+The data constrain only the $p_0$-average of $e^{gh}$, which is the observed population growth. Which cells grow is not determined: any growth field with the right average fits perfectly, provided the kernel is chosen to compensate. The entropic transport cost in~\eqref{eq:uot} chooses among these explanations by preferring short movements, and the growth prior with relaxation $\rho$ chooses among growth fields. In practice the prior should come from a measurement that is informative about division, such as a proliferation marker; that is the role of $g_0$.
+
+\begin{proposition}[The forecast carries the last observed rate]\label{prop:calib}
+Let $r_{\mathrm{obs}}=\frac1h\log(N_K/N_{K-1})$. With the shift $c$ defined above, the expected population after one forecast step from the last snapshot is $N_Ke^{r_{\mathrm{obs}}h}$.
+\end{proposition}
+\begin{proof}
+Let $\bar K$ be the row-normalised kernel matrix from the last snapshot to the source cells and $g$ the vector of source growth rates. One step multiplies the expected mass by $\frac1{N_K}\sum_ja_{K,j}(\bar Ke^{(g+c)h})_j=e^{ch}\,e^{r_{\mathrm{mod}}h}$, where $r_{\mathrm{mod}}$ is the rate without shift. The shift is $c=r_{\mathrm{obs}}-r_{\mathrm{mod}}$.
+\end{proof}
+
+\begin{corollary}\label{cor:drift}
+With recency $r\to0$, every step reuses the transition laws and growth rates of the last interval. If the true switching or growth rates keep changing after $t_K$, the forecast is biased in the direction of that change, and no amount of data from the past intervals removes the bias.
+\end{corollary}
+
+This is the main limitation of the current model, and the experiments show it directly: when switching accelerates or the medium runs out after the last snapshot, ProlifOT overestimates the harvest.
+
+\begin{proposition}[Closed forms of WFR]\label{prop:wfr}
+With the static formulation~\cite{chizat2018unbalanced,liero2018optimal} and length scale $\delta$,
+\[
+\WFR_\delta^2(\mu,\nu)=4\delta^2\min_{\gamma\ge0}\Big[\int c\,d\gamma+\KL(\gamma_0\,|\,\mu)+\KL(\gamma_1\,|\,\nu)\Big],\quad c(x,y)=-2\log\cos\Big(\min\Big(\frac{|x-y|}{2\delta},\frac\pi2\Big)\Big),
+\]
+(a) for $\mu=a\delta_x$, $\nu=b\delta_x$, $\WFR_\delta^2=4\delta^2(\sqrt a-\sqrt b)^2$; (b) for $\mu=\delta_x$, $\nu=\delta_y$ with $d=|x-y|<\pi\delta$, $\WFR_\delta^2=8\delta^2(1-\cos(d/2\delta))$, which tends to $d^2$ as $\delta\to\infty$.
+\end{proposition}
+\begin{proof}
+In both cases $\gamma=m\,\delta_{(x,y)}$ for some $m\ge0$, and the generalised KL divergence is $\KL(m|a)=m\log(m/a)-m+a$. (a) The cost is $0$ and the objective $m\log(m^2/ab)-2m+a+b$ is minimised at $m=\sqrt{ab}$, with value $(\sqrt a-\sqrt b)^2$. (b) With $\theta=d/2\delta$ and $c=-2\log\cos\theta$, the objective $mc+2(m\log m-m+1)$ is minimised at $m=e^{-c/2}=\cos\theta$, with value $2(1-\cos\theta)$. Finally $8\delta^2(1-\cos(d/2\delta))\to d^2$ by $1-\cos u\sim u^2/2$.
+\end{proof}
+
+Both identities are unit tests in the library, which is how the normalisation of the implementation is checked.
+
+\section{Experiments}\label{sec:exp}
+
+\paragraph{Benchmark.} We use the 100 simulated runs of ProlifOT-Gym, a reinforcement-learning environment for agentic forecasting built on the same simulator~\cite{segura2026prolifotgym}. Each run is a two-compartment branching process in a two-dimensional state space (a proliferation and a differentiation marker): proliferative cells divide at rate $\mu$ and switch at rate $\lambda(t)$ to a non-dividing differentiated state, and glucose is consumed in proportion to biomass, with division slowing sharply when it runs out. Four regimes, 25 runs each, are hidden from the forecaster: \emph{steady} (low constant switching), \emph{plateau} (high constant switching), \emph{accelerating} (switching rising over time) and \emph{feed shock} (glucose runs out after day 6). Each run provides noisy densities and glucose readings and snapshots of 150 cells on days 0, 1.5, 3, 4.5 and 6; the task is to forecast day 12.
+
+\paragraph{Methods.} We compare ProlifOT ($\varepsilon=0.05$, $\rho=300$, recency $0.05$, 20 ensembles of 150 particles, growth prior a logistic function of the proliferation marker) with three baselines: \emph{exponential} (last-interval rate, extrapolated), \emph{logistic} (curve fit with parameter uncertainty), and \emph{two-compartment} (division and switching rates estimated per interval from the fraction of proliferative cells, with a linear trend in the switching rate, bootstrapped). The \emph{oracle} uses the true simulator parameters. We also evaluate two remedies for the failure modes of Corollary~\ref{cor:drift}: \emph{+cap}, which projects glucose forward from its observed consumption and, if it is due to run out before day 12, caps the forecast near the density at depletion; and \emph{+conformal}, split-conformal calibration of the 80\% interval on the log scale~\cite{angelopoulos2023conformal}, cross-fitted on even and odd seeds so that no run calibrates its own interval.
+
+\paragraph{Metrics.} Mean absolute log error of the median forecast; empirical coverage of the 80\% interval; the weighted interval score on log density~\cite{bracher2021evaluating}; the absolute error of the stall day (day 13 when there is no stall before day 12); the Brier score of the probability of meeting the harvest target; and the ProlifOT-Gym reward, a proper combination of these in $[0,1]$.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Method & $|\log\text{err}|\downarrow$ & coverage (80\%) & WIS$\downarrow$ & stall MAE$\downarrow$ & Brier$\downarrow$ & reward$\uparrow$\\
+\midrule
+Exponential & 0.590 & 42\% & 0.459 & 2.42 & 0.219 & 0.522\\
+Logistic & 0.525 & 40\% & 0.341 & 2.22 & 0.165 & 0.542\\
+Two-compartment & 0.418 & 32\% & 0.353 & 1.68 & 0.134 & 0.646\\
+ProlifOT & 0.516 & 17\% & 0.476 & 2.08 & 0.198 & 0.541\\
+ProlifOT + cap & 0.239 & 37\% & 0.196 & 1.06 & 0.144 & 0.702\\
+ProlifOT + cap + conformal & 0.239 & 71\% & 0.201 & 1.06 & 0.144 & 0.691\\
+Two-compartment + cap + conformal & \textbf{0.163} & \textbf{81\%} & \textbf{0.106} & \textbf{0.66} & \textbf{0.080} & \textbf{0.813}\\
+\midrule
+Oracle & 0.002 & 100\% & 0.002 & 0.00 & 0.002 & 0.997\\
+\bottomrule
+\end{tabular}
+\caption{Day-12 forecasts on 100 simulated runs. Coverage is the share of runs whose true day-12 density lies in the forecast's 80\% interval.}\label{tab:main}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+Method & steady & plateau & accelerating & feed shock\\
+\midrule
+Exponential & 0.19 & 0.26 & 0.68 & 1.22\\
+Logistic & 1.10 & 0.33 & \textbf{0.07} & 0.60\\
+Two-compartment & 0.22 & \textbf{0.20} & 0.10 & 1.15\\
+ProlifOT & \textbf{0.19} & 0.23 & 0.42 & 1.23\\
+ProlifOT + cap & \textbf{0.19} & 0.23 & 0.42 & \textbf{0.12}\\
+\bottomrule
+\end{tabular}
+\caption{Mean absolute log error of the median day-12 forecast by regime (25 runs each).}\label{tab:regime}
+\end{table}
+
+\paragraph{Results.} Table~\ref{tab:main} gives the overall picture and Table~\ref{tab:regime} the error by regime.
+
+\emph{Where rates are stable, ProlifOT is as good as the best scalar baseline.} In the steady and plateau regimes its error ($0.19$ and $0.23$) matches the exponential model in the steady regime and is close to the two-compartment model in the plateau regime, while the logistic fit fails badly on steady runs, where the plateau it assumes never arrives within the horizon.
+
+\emph{Where rates drift, it fails exactly as Corollary~\ref{cor:drift} predicts.} With accelerating switching its error is $0.42$; with a feed shock it is $1.23$, because nothing in the snapshots up to day 6 shows a nutrient that will run out on day 7 to 9. Both errors are overestimates of the harvest.
+
+\emph{A metabolic constraint removes the larger failure.} Projecting glucose forward and capping the forecast at depletion reduces the feed-shock error from $1.23$ to $0.12$ and halves the overall error, from $0.516$ to $0.239$, without changing the other regimes.
+
+\emph{ProlifOT's raw intervals are too narrow, and conformal calibration largely fixes it.} Its ensemble reflects resampling of the fitted transitions, not uncertainty about the rates themselves, so only $17\%$ of runs fall inside the nominal 80\% interval. Cross-fitted conformal calibration raises coverage to $71\%$ at almost no cost in interval score. It falls short of 80\% because the error is heterogeneous across regimes, and a single width multiplier cannot match all of them.
+
+\emph{On this benchmark, a two-compartment model is more accurate.} With the same two remedies, the two-compartment model reaches an error of $0.163$, $81\%$ coverage and a reward of $0.813$. Its advantage comes from two facts: it models a trend in the switching rate, which ProlifOT does not, and it has the same structure as the simulator, two discrete compartments separated by a threshold on the proliferation marker. Real cultures have no such threshold: differentiation is a continuum, growth varies smoothly along it, and the right number of compartments is unknown. ProlifOT is nonparametric in state space and does not need to know them. Whether that matters more than the missing rate trend can only be settled on real bioprocess data, which is the next step.
+
+\input{state_section}
+
+\section{Related work}
+
+Optimal transport for single-cell time courses began with Waddington-OT~\cite{schiebinger2019optimal}, which used unbalanced couplings with growth priors to infer developmental trajectories; TrajectoryNet~\cite{tong2020trajectorynet} and JKOnet~\cite{bunne2022proximal} learn continuous dynamics, and Schr\"odinger bridges model stochastic paths between snapshots~\cite{leonard2014survey,debortoli2021diffusion}. Unbalanced transport and the WFR metric~\cite{chizat2018unbalanced,chizat2018interpolating,liero2018optimal,kondratyev2016new} provide the geometry of populations whose size changes. These works reconstruct the past between observations; ProlifOT uses the same couplings to forecast beyond the last one, with calibrated uncertainty, which is the question a bioprocess team asks. For bioprocess forecasting itself, growth curves and mechanistic models remain standard~\cite{zwietering1990modeling}, and they do not use cell-state measurements.
+
+\section{Discussion and limitations}
+
+ProlifOT shows that the couplings optimal transport computes between snapshots are enough to forecast a culture's size and composition, with uncertainty, from a handful of samples, and the theory explains both what it needs (a growth prior) and how it fails (drifting rates). The benchmark makes the failures concrete and shows that two simple additions, a metabolic constraint and conformal calibration, remove most of the cost of the largest one.
+
+Three limitations matter. First, rates: the forecast carries the last interval's transitions forward, so a trend in switching or growth, which a two-compartment model captures with one parameter, is invisible to it; modelling the drift of the transition laws themselves, for instance by extrapolating couplings in WFR space, is the main extension. Second, uncertainty: the ensemble samples transitions, not parameters, and should be combined with uncertainty about the growth prior and the couplings. Third, data: all results here are on simulated runs whose structure favours compartment models; the claims that matter for practice must be tested on real bioreactor runs with cell-state measurements.
+
+\paragraph{Code.} \texttt{pip install prolifot}; source, tests and the example at \url{https://github.com/Athenei-Biosciences/ProlifOT}. The scripts that produce every number in this paper are in the paper's repository.
+
+\begin{thebibliography}{99}
+\bibitem[Angelopoulos and Bates(2023)]{angelopoulos2023conformal}
+A.~N. Angelopoulos and S.~Bates. Conformal prediction: A gentle introduction. \emph{Foundations and Trends in Machine Learning}, 16(4):494--591, 2023.
+\bibitem[Bracher et~al.(2021)]{bracher2021evaluating}
+J.~Bracher, E.~L. Ray, T.~Gneiting, and N.~G. Reich. Evaluating epidemic forecasts in an interval format. \emph{PLOS Computational Biology}, 17(2):e1008618, 2021.
+\bibitem[Bunne et~al.(2022)]{bunne2022proximal}
+C.~Bunne, L.~Papaxanthos, A.~Krause, and M.~Cuturi. Proximal optimal transport modeling of population dynamics. In \emph{AISTATS}, 2022.
+\bibitem[Chizat et~al.(2018a)]{chizat2018interpolating}
+L.~Chizat, G.~Peyr\'e, B.~Schmitzer, and F.-X. Vialard. An interpolating distance between optimal transport and {F}isher--{R}ao metrics. \emph{Foundations of Computational Mathematics}, 18:1--44, 2018.
+\bibitem[Chizat et~al.(2018b)]{chizat2018unbalanced}
+L.~Chizat, G.~Peyr\'e, B.~Schmitzer, and F.-X. Vialard. Unbalanced optimal transport: Dynamic and {K}antorovich formulations. \emph{Journal of Functional Analysis}, 274(11):3090--3123, 2018.
+\bibitem[Chizat et~al.(2018c)]{chizat2018scaling}
+L.~Chizat, G.~Peyr\'e, B.~Schmitzer, and F.-X. Vialard. Scaling algorithms for unbalanced optimal transport problems. \emph{Mathematics of Computation}, 87:2563--2609, 2018.
+\bibitem[De~Bortoli et~al.(2021)]{debortoli2021diffusion}
+V.~De~Bortoli, J.~Thornton, J.~Heng, and A.~Doucet. Diffusion {S}chr\"odinger bridge with applications to score-based generative modeling. In \emph{NeurIPS}, 2021.
+\bibitem[Kondratyev et~al.(2016)]{kondratyev2016new}
+S.~Kondratyev, L.~Monsaingeon, and D.~Vorotnikov. A new optimal transport distance on the space of finite {R}adon measures. \emph{Advances in Differential Equations}, 21:1117--1164, 2016.
+\bibitem[L\'eonard(2014)]{leonard2014survey}
+C.~L\'eonard. A survey of the {S}chr\"odinger problem and some of its connections with optimal transport. \emph{Discrete and Continuous Dynamical Systems -- A}, 34(4):1533--1574, 2014.
+\bibitem[Liero et~al.(2018)]{liero2018optimal}
+M.~Liero, A.~Mielke, and G.~Savar\'e. Optimal entropy-transport problems and a new {H}ellinger--{K}antorovich distance between positive measures. \emph{Inventiones Mathematicae}, 211:969--1117, 2018.
+\bibitem[Schiebinger et~al.(2019)]{schiebinger2019optimal}
+G.~Schiebinger et~al. Optimal-transport analysis of single-cell gene expression identifies developmental trajectories in reprogramming. \emph{Cell}, 176(4):928--943, 2019.
+\bibitem[Segura(2026)]{segura2026prolifotgym}
+J.~Segura. {ProlifOT-Gym}: An agentic environment for forecasting cell growth in bioreactors. Software, 2026. \url{https://github.com/jimenasegurab/prolifot-gym}.
+\bibitem[Tong et~al.(2020)]{tong2020trajectorynet}
+A.~Tong, J.~Huang, G.~Wolf, D.~van Dijk, and S.~Krishnaswamy. {TrajectoryNet}: A dynamic optimal transport network for modeling cellular dynamics. In \emph{ICML}, 2020.
+\bibitem[Zwietering et~al.(1990)]{zwietering1990modeling}
+M.~H. Zwietering, I.~Jongenburger, F.~M. Rombouts, and K.~van~'t Riet. Modeling of the bacterial growth curve. \emph{Applied and Environmental Microbiology}, 56(6):1875--1881, 1990.
+\end{thebibliography}
+\end{document}
